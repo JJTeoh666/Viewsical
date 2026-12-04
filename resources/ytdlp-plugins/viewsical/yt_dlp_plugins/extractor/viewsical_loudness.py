@@ -1,6 +1,6 @@
 """Expose YouTube playback metadata and comment threads to Viewsical.
 
-Tested with yt-dlp 2026.10.26. Extraction, requests, source selection and
+Tested with yt-dlp 2026.11.23. Extraction, requests, source selection and
 signature solving remain entirely in yt-dlp. No response, URL or cookie is
 retained by this adapter, and it makes no additional network requests.
 """

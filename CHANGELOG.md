@@ -1,5 +1,24 @@
 # Changelog
 
+## Viewsical 0.1.25 — 4 December 2026
+
+- Show YouTube search suggestions and recent searches as you type.
+- Remove cancelled downloads from the Downloads list.
+- Update the bundled yt-dlp to restore format detection. Retry with a fresh source when a saved audio or video format is no longer available.
+
+## Viewsical 0.1.24 — 29 November 2026
+
+- Stop WebView2 from compositing the app and native player controls while their windows are hidden. Playback and queue changes continue while minimized or in the tray.
+
+## Viewsical 0.1.23 — 28 November 2026
+
+- Suspend video rendering and seekable video decoding while minimized or in the tray. Audio continues and the picture returns when the window is restored.
+- Stop sending routine playback progress updates to the hidden interface and release the display wake request until the player is visible again.
+
+## Viewsical 0.1.22 — 27 November 2026
+
+- Add Loop to Playback settings to repeat the current audio or video. Loop resets when you select another item.
+
 ## Viewsical 0.1.21 — 24 November 2026
 
 - Make timestamps in video descriptions clickable so they jump to the current video at that time.

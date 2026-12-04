@@ -10,7 +10,7 @@ import './player-layout.css';
 import type { PlaybackMode, PlayerAction, PlayerState, PlayerPresentation } from './types';
 
 interface Props {
-  player: PlayerState; mini: boolean; docked: boolean; fullscreen: boolean; theater: boolean; blocked: boolean;
+  player: PlayerState; mini: boolean; docked: boolean; fullscreen: boolean; theater: boolean; blocked: boolean; searchPopupVisible: boolean;
   hasPrevious: boolean; hasNext: boolean; focusSignal: number;
   onAction: (action: PlayerAction, value?: number) => void; onMode: (mode: PlaybackMode) => void;
   onPrevious: () => void; onNext: () => void; onFullscreen: () => void; onTheater: () => void; onMinimize?: () => void;
@@ -62,13 +62,18 @@ export function PlayerHost(props: Props) {
     if (!isDesktop) return;
     if (canvasMode) { lastBounds.current = ''; return; }
     const header = document.querySelector('.topbar');
+    const suggestions = props.searchPopupVisible ? document.querySelector('.search-suggestions') : null;
     const allowed = hasVideo && !audio && !docked && !effectiveBlocked && ['playing', 'paused', 'preparing', 'buffering', 'ended'].includes(player.status);
     let frame = 0;
     function reportBounds() {
       const rect = surface.current?.getBoundingClientRect();
       const scale = window.devicePixelRatio || 1;
       const headerBottom = header?.getBoundingClientRect().bottom ?? 64;
-      const bounds = playerViewport(rect ?? { x: 0, y: 0, width: 0, height: 0 }, innerWidth, innerHeight, headerBottom, scale, allowed, fullscreen);
+      // The fallback player has a native window that can cover WebView content.
+      const popup = suggestions?.getBoundingClientRect();
+      const overlapped = rect && popup && rect.left < popup.right && rect.right > popup.left
+        && rect.top < popup.bottom && rect.bottom > popup.top;
+      const bounds = playerViewport(rect ?? { x: 0, y: 0, width: 0, height: 0 }, innerWidth, innerHeight, headerBottom, scale, allowed && !overlapped, fullscreen);
       const key = JSON.stringify(bounds);
       if (lastBounds.current === key) return;
       lastBounds.current = key;
@@ -93,6 +98,7 @@ export function PlayerHost(props: Props) {
     const observer = new ResizeObserver(update);
     if (surface.current) observer.observe(surface.current);
     if (header) observer.observe(header);
+    if (suggestions) observer.observe(suggestions);
     window.addEventListener('resize', update);
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     update();
@@ -102,7 +108,7 @@ export function PlayerHost(props: Props) {
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [canvasMode, hasVideo, audio, effectiveBlocked, player.status, mini, docked, fullscreen, theater, controlsFocused]);
+  }, [canvasMode, hasVideo, audio, effectiveBlocked, props.searchPopupVisible, player.status, mini, docked, fullscreen, theater, controlsFocused]);
 
   const busy = player.status === 'resolving' || player.status === 'preparing';
   const showOverlayError = canvasMode ? null : overlayError;

@@ -1,7 +1,7 @@
 //! One application-owned WebView presents the shared React controls above mpv.
 //! Geometry is physical, owner-relative and never follows playback-frame IPC.
 use crate::player_geometry::{visible_clip, ClipRect};
-use crate::{models::*, AppState};
+use crate::{models::*, window_state, AppState};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Mutex,
@@ -212,6 +212,7 @@ fn create_window(app: &AppHandle, epoch: u64) {
             #[cfg(windows)]
             let builder = builder.owner(&main)?.no_redirection_bitmap(true);
             let window = builder.build()?;
+            window_state::set_webview_visible(&window, false);
             tracing::info!(epoch, "Player overlay native window created");
             #[cfg(windows)]
             watch_renderer(&window, &app, epoch)?;
@@ -424,8 +425,9 @@ fn apply(app: &AppHandle) {
     };
     // Tauri exposes windows0.62 handles; only raw HWNDs cross to our0.61 API.
     let owner = HWND(owner.0);
-    let controls_window = app
-        .get_webview_window(LABEL)
+    let controls_window = app.get_webview_window(LABEL);
+    let controls_hwnd = controls_window
+        .as_ref()
         .and_then(|window| window.hwnd().ok())
         .map(|hwnd| HWND(hwnd.0));
     let video_window = app
@@ -463,7 +465,7 @@ fn apply(app: &AppHandle) {
             disable_mpv_input(hwnd, player_pid);
             place_window(hwnd, geometry, geometry.is_some(), last_video)
         });
-        let controls = controls_window.map_or(Placement::default(), |hwnd| {
+        let controls = controls_hwnd.map_or(Placement::default(), |hwnd| {
             let mut origin = POINT::default();
             let geometry = geometry
                 .filter(|_| ClientToScreen(owner, &mut origin).as_bool())
@@ -476,6 +478,9 @@ fn apply(app: &AppHandle) {
         (video, controls)
     };
     if last_controls.shown != controls.shown {
+        if let Some(window) = controls_window {
+            window_state::set_webview_visible(&window, controls.shown);
+        }
         tracing::info!(
             visible = controls.shown,
             "Player overlay visibility changed"

@@ -1,4 +1,4 @@
-"""Offline contract tests for the small yt-dlp plugin, no yt-dlp install needed."""
+"""Offline contract tests for the plugin using the bundled yt-dlp utilities."""
 
 import concurrent.futures
 import importlib.util
@@ -6,8 +6,10 @@ import math
 from pathlib import Path
 import sys
 import threading
-import types
 import unittest
+from unittest.mock import patch
+
+from yt_dlp.extractor import youtube
 
 sys.dont_write_bytecode = True
 
@@ -33,13 +35,11 @@ class _YoutubeIE:
         return self.responses.get(video_id, []), "not-used"
 
 
-for name in ["yt_dlp", "yt_dlp.extractor", "yt_dlp.extractor.youtube"]:
-    sys.modules[name] = types.ModuleType(name)
-sys.modules["yt_dlp.extractor.youtube"].YoutubeIE = _YoutubeIE
 path = Path(__file__).resolve().parents[1] / "resources/ytdlp-plugins/viewsical/yt_dlp_plugins/extractor/viewsical_loudness.py"
 spec = importlib.util.spec_from_file_location("viewsical_loudness", path)
 plugin = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(plugin)
+with patch.object(youtube, "YoutubeIE", _YoutubeIE):
+    spec.loader.exec_module(plugin)
 
 
 def response(video_id, value):

@@ -13,6 +13,7 @@ pub(crate) mod local_playlists;
 mod metadata;
 mod pending;
 mod playback;
+pub(crate) mod suggestions;
 mod subtitles;
 mod timeline;
 mod process;

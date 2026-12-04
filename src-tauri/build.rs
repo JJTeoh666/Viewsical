@@ -13,6 +13,7 @@ fn main() {
         "session_state",
         "browse",
         "cancel_browse",
+        "search_suggestions",
         "watch_details",
         "rate_video",
         "channel_subscription",

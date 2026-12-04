@@ -99,6 +99,7 @@ export interface PlayerState {
   volume: number;
   muted: boolean;
   speed: number;
+  loopCurrent: boolean;
   quality: number;
   qualities: number[];
   error: string | null;
@@ -159,7 +160,7 @@ export type PlayerOverlayAction = PlayerAction | 'mode' | PlayerUiAction;
 export interface PlayerUiRequest { loadId: number; action: PlayerUiAction; value?: number }
 export type ChannelTab = 'home' | 'videos' | 'live' | 'playlists';
 export type BrowseKind = 'home' | 'search' | 'subscriptions' | 'channels' | 'playlists' | 'playlist' | 'channel' | 'channel-home' | 'channel-live' | 'channel-playlists';
-export type PlayerAction = 'pause' | 'resume' | 'toggle' | 'seek' | 'volume' | 'mute' | 'speed' | 'stop' | 'quality' | 'adjust-volume';
+export type PlayerAction = 'pause' | 'resume' | 'toggle' | 'seek' | 'volume' | 'mute' | 'speed' | 'stop' | 'quality' | 'adjust-volume' | 'toggle-loop';
 export type Page = { kind: BrowseKind | 'downloads' | 'history' | 'settings' | 'watch' | 'localPlaylists' | 'localPlaylist'; query?: string; title?: string; collection?: CollectionSummary; channelTab?: ChannelTab; channelThumbnail?: string | null };
 
 export const defaultSettings: AppSettings = {
@@ -168,6 +169,6 @@ export const defaultSettings: AppSettings = {
 };
 export const defaultPlayer: PlayerState = {
   status: 'idle', video: null, position: 0, duration: 0, volume: 80,
-  muted: false, speed: 1, quality: 1080, qualities: [], error: null, loadId: 0, playbackMode: 'video', requestedQuality: 1080, bufferedSeconds: 0, errorCode: null,
+  muted: false, speed: 1, loopCurrent: false, quality: 1080, qualities: [], error: null, loadId: 0, playbackMode: 'video', requestedQuality: 1080, bufferedSeconds: 0, errorCode: null,
 };
 export const anonymousSession: SessionSnapshot = { generation: 0, status: 'anonymous', label: null, message: null };

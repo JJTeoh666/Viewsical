@@ -1,4 +1,17 @@
 $projectRoot = Split-Path -Parent $PSScriptRoot
+
+function Initialize-BundledTools {
+    $stampPath = Join-Path $projectRoot 'tools\python\bundle.lock'
+    $wheelLock = Join-Path $projectRoot 'scripts\youtube-wheels.json'
+    $wheelHash = (Get-FileHash -LiteralPath $wheelLock).Hash
+    if (!(Test-Path -LiteralPath $stampPath) -or
+        !(Get-Content -LiteralPath $stampPath -Raw).Trim().EndsWith(" $wheelHash") -or
+        !(Test-Path -LiteralPath (Join-Path $projectRoot 'tools\manifest.json')) -or
+        !(Test-Path -LiteralPath (Join-Path $projectRoot 'tools\libmpv-2.dll'))) {
+        & (Join-Path $projectRoot 'scripts\setup-tools.ps1')
+    }
+}
+
 $cargoPath = Join-Path $projectRoot '.tools\cargo'
 if (Test-Path -LiteralPath $cargoPath) {
     $env:CARGO_HOME = $cargoPath

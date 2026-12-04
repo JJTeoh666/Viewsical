@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1')
 Set-Location $projectRoot
 if (!(Test-Path -LiteralPath 'node_modules')) { & npm ci; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-if (!(Test-Path -LiteralPath 'tools\manifest.json') -or !(Test-Path -LiteralPath 'tools\libmpv-2.dll') -or !(Test-Path -LiteralPath 'tools\python\bundle.lock')) { & (Join-Path $PSScriptRoot 'setup-tools.ps1') }
+Initialize-BundledTools
 & node scripts/collect-licenses.mjs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if (!$SkipChecks) {

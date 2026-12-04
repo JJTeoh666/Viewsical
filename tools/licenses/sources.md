@@ -3,13 +3,13 @@
 Viewsical redistributes these Windows x64 builds unchanged. Upstream license texts
 are alongside this file. Python wheel notices are in python/packages/*.dist-info.
 
-## yt-dlp 2026.10.26 and yt-dlp-ejs 0.8.0
+## yt-dlp 2026.11.23 and yt-dlp-ejs 0.8.0
 
-- Python wheel: https://pypi.org/project/yt-dlp/2026.10.26/
-- Corresponding source: https://github.com/yt-dlp/yt-dlp/tree/2026.10.26
-- Source archive: https://github.com/yt-dlp/yt-dlp/archive/refs/tags/2026.10.26.tar.gz
-- Bundled dependency notices: https://github.com/yt-dlp/yt-dlp/blob/2026.10.26/THIRD_PARTY_LICENSES.txt
-- Pinned EJS declaration: https://github.com/yt-dlp/yt-dlp/blob/2026.10.26/pyproject.toml
+- Python wheel: https://pypi.org/project/yt-dlp/2026.11.23/
+- Corresponding source: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23
+- Source archive: https://github.com/yt-dlp/yt-dlp/archive/refs/tags/2026.11.23.tar.gz
+- Bundled dependency notices: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/THIRD_PARTY_LICENSES.txt
+- Pinned EJS declaration: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/pyproject.toml
 - EJS source: https://github.com/yt-dlp/ejs/tree/0.8.0
 - EJS source archive: https://github.com/yt-dlp/ejs/archive/refs/tags/0.8.0.tar.gz
 - EJS is Unlicense; bundled Meriyah ISC and Astring MIT notices are in yt-dlp-THIRD_PARTY_LICENSES.txt.

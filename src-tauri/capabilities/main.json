@@ -11,6 +11,7 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
     "allow-desktop-commands",
+    "allow-search-suggestions",
     "allow-comment-translation",
     "allow-watch-engagement",
     "allow-local-playlist-library",

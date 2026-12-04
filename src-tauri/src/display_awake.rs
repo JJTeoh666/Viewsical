@@ -34,8 +34,14 @@ fn needs_display(state: &PlayerState, pause_requested: bool, closing: bool) -> b
 }
 
 impl DisplayAwake {
-    pub fn update(&self, state: &PlayerState, pause_requested: bool, closing: bool) {
-        let active = needs_display(state, pause_requested, closing);
+    pub fn update(
+        &self,
+        state: &PlayerState,
+        pause_requested: bool,
+        closing: bool,
+        window_visible: bool,
+    ) {
+        let active = window_visible && needs_display(state, pause_requested, closing);
         #[cfg(windows)]
         {
             let mut request = self.request.lock().unwrap_or_else(|lock| lock.into_inner());

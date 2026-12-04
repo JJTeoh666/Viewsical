@@ -1,4 +1,4 @@
-use crate::{models::*, runtime::ToolPaths, store::Store, AppState};
+use crate::{models::*, runtime::ToolPaths, session::CookieSnapshot, store::Store, AppState};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 struct RunningDownload {
     cancel: CancellationToken,
-    outcome: Mutex<String>,
+    remove_on_stop: AtomicBool,
     generation: AtomicU64,
 }
 
@@ -64,6 +64,16 @@ impl DownloadManager {
     fn publish(&self, app: &AppHandle, task: &DownloadTask) -> AppResult<()> {
         self.store.save_download(task)?;
         let _ = app.emit("download-updated", task);
+        Ok(())
+    }
+
+    fn forget_cancelled(&self, app: &AppHandle, mut task: DownloadTask) -> AppResult<()> {
+        if let Err(error) = remove_work_dir(&task) {
+            tracing::warn!(category = %error.code, "Could not remove cancelled download work files");
+        }
+        self.store.remove_download(&task.id)?;
+        task.status = "cancelled".into();
+        let _ = app.emit("download-updated", &task);
         Ok(())
     }
 
@@ -176,7 +186,6 @@ impl DownloadManager {
             created_at: now(),
             session_generation: app.state::<AppState>().sessions.snapshot().generation,
         };
-        self.publish(app, &task)?;
         self.start(app.clone(), task.clone())?;
         Ok(task)
     }
@@ -190,7 +199,7 @@ impl DownloadManager {
         }
         let running = Arc::new(RunningDownload {
             cancel: CancellationToken::new(),
-            outcome: Mutex::new("paused".into()),
+            remove_on_stop: AtomicBool::new(false),
             generation: AtomicU64::new(task.session_generation),
         });
         {
@@ -217,31 +226,33 @@ impl DownloadManager {
         }
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
-            let id = task.id.clone();
             manager.run(app, task, running).await;
-            if let Ok(mut jobs) = manager.jobs.lock() {
-                jobs.remove(&id);
-            }
         });
         Ok(())
     }
 
     async fn run(&self, app: AppHandle, mut task: DownloadTask, running: Arc<RunningDownload>) {
         let result = self.run_inner(&app, &mut task, &running).await;
+        let Ok(_files) = self.file_changes.lock() else {
+            return;
+        };
+        if let Ok(mut jobs) = self.jobs.lock() {
+            jobs.remove(&task.id);
+        }
         if result.is_ok() && task.status == "completed" {
             return; // Completion was already published while holding the file lock.
         }
         if running.cancel.is_cancelled() && task.status != "completed" {
-            task.status = running
-                .outcome
-                .lock()
-                .map(|s| s.clone())
-                .unwrap_or_else(|_| "paused".into());
-            task.error = None;
-            if task.status == "cancelled" {
-                let _ = remove_work_dir(&task);
+            if running.remove_on_stop.load(Ordering::SeqCst) {
+                if let Err(error) = self.forget_cancelled(&app, task) {
+                    tracing::warn!(category = %error.code, "Could not remove cancelled download record");
+                }
+                return;
             }
+            task.status = "paused".into();
+            task.error = None;
         } else if let Err(error) = result {
+            tracing::warn!(mode = %task.mode, format = %task.format, category = %error.code, "Download failed");
             if error.code == "source_changed" {
                 let _ = remove_work_dir(&task);
                 task.progress = 0.;
@@ -286,15 +297,127 @@ impl DownloadManager {
             ));
         }
         let work = work_dir(task)?;
-        std::fs::create_dir_all(&work).map_err(AppError::io)?;
-        let selection_file = work.join("selection.json");
-        let format = match std::fs::read(&selection_file) {
-            Ok(bytes) => serde_json::from_slice::<String>(&bytes)
-                .ok()
-                .filter(|s| valid_format_ids(s))
-                .unwrap_or_else(|| format_selector(task)),
-            Err(_) => format_selector(task),
+        let mut saved = std::fs::read(work.join("selection.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
+            .filter(|ids| valid_format_ids(ids));
+        let mut attempt_cookies = cookies.as_ref();
+        let quality = task.quality;
+        let output = loop {
+            if running.cancel.is_cancelled() {
+                return Ok(());
+            }
+            let format = saved.clone().unwrap_or_else(|| format_selector(task));
+            match self
+                .download_attempt(app, task, &running.cancel, &work, &format, attempt_cookies)
+                .await
+            {
+                Ok(Some(output)) => break output,
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    let reselect = saved.is_some()
+                        && matches!(
+                            error.code.as_str(),
+                            "format_unavailable"
+                                | "source_changed"
+                                | "source_rejected"
+                                | "extractor_formats"
+                        );
+                    let retry_public = !reselect
+                        && attempt_cookies.is_some()
+                        && matches!(
+                            error.code.as_str(),
+                            "format_unavailable" | "source_rejected" | "extractor_formats"
+                        );
+                    if !(reselect || retry_public)
+                        || running.cancel.is_cancelled()
+                        || session.generation != state.sessions.snapshot().generation
+                    {
+                        return Err(error);
+                    }
+                    tracing::info!(category = %error.code, public_lookup = retry_public, "Retrying download source selection");
+                    if retry_public {
+                        attempt_cookies = None;
+                    }
+                    saved = None;
+                    remove_work_dir(task)?;
+                    task.quality = quality;
+                    task.status = "resolving".into();
+                    task.progress = 0.;
+                    task.downloaded_bytes = 0;
+                    task.total_bytes = None;
+                    task.speed = None;
+                    task.eta = None;
+                    self.publish(app, task)?;
+                }
+            }
         };
+        if running.cancel.is_cancelled() {
+            return Ok(());
+        }
+        if session.generation != state.sessions.snapshot().generation {
+            return Err(AppError::new(
+                "session_changed",
+                "Your account changed while downloading. Resume to try again.",
+            ));
+        }
+        let canonical_work = work.canonicalize().map_err(AppError::io)?;
+        let canonical_output = output.canonicalize().map_err(AppError::io)?;
+        if !canonical_output.starts_with(&canonical_work) {
+            return Err(AppError::new(
+                "invalid_output",
+                "The helper returned a file outside this download's working folder.",
+            ));
+        }
+        task.status = "validating".into();
+        self.publish(app, task)?;
+        validate_media(
+            &self.tools,
+            &canonical_output,
+            &task.mode,
+            Some(&running.cancel),
+        )
+        .await?;
+        {
+            let _files = self.file_changes.lock().map_err(AppError::io)?;
+            if running.cancel.is_cancelled() {
+                return Ok(());
+            }
+            let downloads = self.store.downloads()?;
+            let destination = publish_file(
+                &canonical_output,
+                Path::new(&task.destination),
+                &task.id,
+                &downloads,
+            )?;
+            task.output_path = Some(destination.to_string_lossy().into());
+            task.status = "completed".into();
+            task.progress = 100.;
+            task.downloaded_bytes = std::fs::metadata(&destination)
+                .map(|m| m.len())
+                .unwrap_or(task.downloaded_bytes);
+            task.total_bytes = Some(task.downloaded_bytes);
+            task.speed = None;
+            task.eta = None;
+            task.error = None;
+            self.publish(app, task)?;
+        }
+        let _ = remove_work_dir(task);
+        Ok(())
+    }
+
+    async fn download_attempt(
+        &self,
+        app: &AppHandle,
+        task: &mut DownloadTask,
+        cancel: &CancellationToken,
+        work: &Path,
+        format: &str,
+        cookies: Option<&CookieSnapshot>,
+    ) -> AppResult<Option<PathBuf>> {
+        let state = app.state::<AppState>();
+        std::fs::create_dir_all(work).map_err(AppError::io)?;
+        let selection_file = work.join("selection.json");
         let mut command = self.tools.youtube_cli()?;
         command.args([
             "--ignore-config",
@@ -349,11 +472,14 @@ impl DownloadManager {
                 .arg(&task.format)
                 .arg("--remux-video")
                 .arg(&task.format);
+        } else {
+            let codec = if task.format == "m4a" { "m4a" } else { "best" };
+            command.args(["--extract-audio", "--audio-format", codec]);
         }
         command
             .arg("-o")
             .arg(work.join("%(title).120B [%(id)s].%(ext)s"));
-        if let Some(ref jar) = cookies {
+        if let Some(jar) = cookies {
             command.arg("--cookies").arg(jar.path());
         }
         command
@@ -396,14 +522,21 @@ impl DownloadManager {
         let mut finished_stdout = false;
         let exit = loop {
             tokio::select! {
-                _ = running.cancel.cancelled() => {
+                biased;
+                _ = cancel.cancelled() => {
                     let _ = child.kill().await; let _ = child.wait().await;
-                    if let Some(ref jar) = cookies { let _ = state.sessions.accept_cookie_updates(app, jar).await; }
-                    stderr_reader.abort(); return Ok(());
+                    if let Some(jar) = cookies { let _ = state.sessions.accept_cookie_updates(app, jar).await; }
+                    stderr_reader.abort(); return Ok(None);
                 },
                 status = child.wait() => break status.map_err(AppError::io)?,
                 line = lines.next_line(), if !finished_stdout => match line {
-                    Ok(Some(line)) => self.consume_line(app, task, &line, &mut output, &selection_file)?,
+                    Ok(Some(line)) => {
+                        if let Err(error) = self.consume_line(app, task, &line, &mut output, &selection_file) {
+                            let _ = child.kill().await;
+                            stderr_reader.abort();
+                            return Err(error);
+                        }
+                    },
                     Ok(None) => finished_stdout = true,
                     Err(error) => { let _ = child.kill().await; return Err(AppError::io(error)); }
                 },
@@ -412,71 +545,19 @@ impl DownloadManager {
         while let Ok(Some(line)) = lines.next_line().await {
             self.consume_line(app, task, &line, &mut output, &selection_file)?;
         }
-        if let Some(ref jar) = cookies {
+        if let Some(jar) = cookies {
             let _ = state.sessions.accept_cookie_updates(app, jar).await;
         }
         let stderr = stderr_reader.await.unwrap_or_default();
         if !exit.success() {
-            return Err(download_error(&stderr));
+            return Err(download_error(&stderr, &task.mode, &task.format));
         }
-        if running.cancel.is_cancelled() {
-            return Ok(());
-        }
-        if session.generation != state.sessions.snapshot().generation {
-            return Err(AppError::new(
-                "session_changed",
-                "Your account changed while downloading. Resume to try again.",
-            ));
-        }
-        let output = output.ok_or_else(|| {
+        output.map(Some).ok_or_else(|| {
             AppError::new(
                 "output_missing",
                 "The helper finished without a media file. Retry the download.",
             )
-        })?;
-        let canonical_work = work.canonicalize().map_err(AppError::io)?;
-        let canonical_output = output.canonicalize().map_err(AppError::io)?;
-        if !canonical_output.starts_with(&canonical_work) {
-            return Err(AppError::new(
-                "invalid_output",
-                "The helper returned a file outside this download's working folder.",
-            ));
-        }
-        task.status = "validating".into();
-        self.publish(app, task)?;
-        validate_media(
-            &self.tools,
-            &canonical_output,
-            &task.mode,
-            Some(&running.cancel),
-        )
-        .await?;
-        if running.cancel.is_cancelled() {
-            return Ok(());
-        }
-        {
-            let _files = self.file_changes.lock().map_err(AppError::io)?;
-            let downloads = self.store.downloads()?;
-            let destination = publish_file(
-                &canonical_output,
-                Path::new(&task.destination),
-                &task.id,
-                &downloads,
-            )?;
-            task.output_path = Some(destination.to_string_lossy().into());
-            task.status = "completed".into();
-            task.progress = 100.;
-            task.downloaded_bytes = std::fs::metadata(&destination)
-                .map(|m| m.len())
-                .unwrap_or(task.downloaded_bytes);
-            task.total_bytes = Some(task.downloaded_bytes);
-            task.speed = None;
-            task.eta = None;
-            task.error = None;
-            self.publish(app, task)?;
-        }
-        let _ = remove_work_dir(task);
-        Ok(())
+        })
     }
 
     fn consume_line(
@@ -559,6 +640,7 @@ impl DownloadManager {
         if !matches!(action, "pause" | "resume" | "cancel") {
             return Err(AppError::new("invalid_action", "Unknown download action."));
         }
+        let _files = self.file_changes.lock().map_err(AppError::io)?;
         let mut task = self.find(id)?;
         if task.status == "completed" {
             return Err(AppError::new(
@@ -578,25 +660,19 @@ impl DownloadManager {
             task.session_generation = app.state::<AppState>().sessions.snapshot().generation;
             self.start(app.clone(), task.clone())?;
         } else {
-            let desired = if action == "cancel" {
-                "cancelled"
-            } else {
-                "paused"
-            };
             let running = self.jobs.lock().map_err(AppError::io)?.get(id).cloned();
             if let Some(running) = running {
-                if let Ok(mut outcome) = running.outcome.lock() {
-                    *outcome = desired.into();
+                if action == "cancel" {
+                    running.remove_on_stop.store(true, Ordering::SeqCst);
                 }
                 running.cancel.cancel();
+            } else if action == "cancel" {
+                self.forget_cancelled(app, task)?;
             } else {
-                task.status = desired.into();
+                task.status = "paused".into();
                 task.error = None;
                 task.speed = None;
                 task.eta = None;
-                if action == "cancel" {
-                    remove_work_dir(&task)?;
-                }
                 self.publish(app, &task)?;
             }
         }
@@ -610,9 +686,6 @@ impl DownloadManager {
                 .values()
                 .filter(|job| job.generation.load(Ordering::SeqCst) != generation)
             {
-                if let Ok(mut outcome) = job.outcome.lock() {
-                    *outcome = "paused".into();
-                }
                 job.cancel.cancel();
             }
         }
@@ -622,9 +695,6 @@ impl DownloadManager {
         self.closing.store(true, Ordering::SeqCst);
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
-                if let Ok(mut outcome) = job.outcome.lock() {
-                    *outcome = "paused".into();
-                }
                 job.cancel.cancel();
             }
         }
@@ -680,9 +750,9 @@ fn format_selector(task: &DownloadTask) -> String {
     // even when its companion HLS video works; never mix those transports first.
     if task.mode == "audio" {
         if task.format == "m4a" {
-            "ba[protocol^=m3u8][ext=m4a]/ba[ext=m4a]".into()
+            "ba[protocol^=m3u8][acodec^=mp4a]/ba[ext=m4a]/ba/b[height<=360]/b".into()
         } else {
-            "ba[protocol^=m3u8]/ba[ext=m4a]/ba".into()
+            "ba[protocol^=m3u8]/ba[ext=m4a]/ba/b[height<=360]/b".into()
         }
     } else if task.format == "mp4" {
         format!("bv[protocol^=m3u8][height<={q}][vcodec^=avc1]+ba[protocol^=m3u8][acodec^=mp4a]/b[protocol^=m3u8][height<={q}][vcodec^=avc1]/bv[height<={q}][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<={q}][ext=mp4][vcodec^=avc1]",q=task.quality)
@@ -889,16 +959,13 @@ fn update_progress(task: &mut DownloadTask, value: &Value) {
         .filter(|n| n.is_finite() && *n >= 0.)
         .map(|n| format!("{}:{:02}", n as u64 / 60, n as u64 % 60));
 }
-fn download_error(stderr: &str) -> AppError {
+fn download_error(stderr: &str, mode: &str, format: &str) -> AppError {
     let lower = stderr.to_lowercase();
     if lower.contains("no space left") || lower.contains("not enough space") {
         return AppError::new(
             "disk_full",
             "Your download drive is full. Free some space, then resume.",
         );
-    }
-    if lower.contains("requested format is not available") {
-        return AppError::new("format_unavailable", "The selected format is unavailable or changed. Start a new download; choose MKV for a wider range of codecs.");
     }
     if lower.contains("sign in")
         || lower.contains("cookies are no longer valid")
@@ -922,6 +989,26 @@ fn download_error(stderr: &str) -> AppError {
         return AppError::new(
             "destination",
             "Viewsical cannot write to the download folder. Choose another folder.",
+        );
+    }
+    if lower.contains("requested format is not available")
+        || lower.contains("only images are available")
+    {
+        if lower.contains("challenge solving failed") || lower.contains("signature solving failed")
+        {
+            return AppError::new("extractor_formats", "The YouTube helper couldn't read the available formats. Retry the download. If it keeps failing, update Viewsical.");
+        }
+        let message = match (mode, format) {
+            ("audio", _) => "YouTube didn't provide a downloadable audio source. Retry the download.",
+            ("video", "mp4") => "YouTube didn't provide compatible MP4 streams at this quality. Retry or choose MKV.",
+            _ => "YouTube didn't provide a downloadable video stream at this quality. Retry or choose another quality.",
+        };
+        return AppError::new("format_unavailable", message);
+    }
+    if lower.contains("http error 403") || lower.contains("http error 410") {
+        return AppError::new(
+            "source_rejected",
+            "YouTube rejected the download stream. Retry to request a fresh source.",
         );
     }
     if lower.contains("timed out")
@@ -1160,10 +1247,28 @@ mod tests {
     }
     #[test]
     fn errors_do_not_expose_session_material() {
-        let result =
-            download_error("ERROR: https://cdn.example/?secret=123 cookies are no longer valid");
+        let result = download_error(
+            "ERROR: https://cdn.example/?secret=123 cookies are no longer valid",
+            "video",
+            "mp4",
+        );
         assert_eq!(result.code, "sign_in_required");
         assert!(!result.message.contains("secret"));
+    }
+    #[test]
+    fn format_errors_distinguish_audio_from_extractor_and_mp4_failures() {
+        let missing = "ERROR: Requested format is not available";
+        assert!(!download_error(missing, "audio", "original")
+            .message
+            .contains("MKV"));
+        assert!(download_error(missing, "video", "mp4")
+            .message
+            .contains("MKV"));
+        let solver_failed = format!("WARNING: n challenge solving failed\n{missing}");
+        assert_eq!(
+            download_error(&solver_failed, "video", "mp4").code,
+            "extractor_formats"
+        );
     }
     #[test]
     fn source_identity_ignores_expiring_urls_but_rejects_changed_bytes() {

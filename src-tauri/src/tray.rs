@@ -33,6 +33,7 @@ pub fn try_hide_on_close(app: &AppHandle) -> bool {
         tracing::warn!(%error, "Could not minimize Viewsical to the tray");
         return false;
     }
+    window_state::refresh_visibility(app);
     overlay::schedule(app);
     true
 }
@@ -47,6 +48,7 @@ pub fn show_main_window(app: &AppHandle) {
         }
         if main.show().is_ok() {
             hide_icon(app);
+            window_state::refresh_visibility(app);
             let _ = main.set_focus();
             overlay::schedule(app);
         }

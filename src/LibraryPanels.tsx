@@ -74,7 +74,7 @@ export function DownloadsPanel({ tasks, onPlay, onDownload, onDeleted, onSearch,
   }
 
   if (hasCompleted && missing === null) return <p className="muted" role="status">Checking downloaded files…</p>;
-  const visibleTasks = tasks.filter(task => !missing?.has(task.id));
+  const visibleTasks = tasks.filter(task => task.status !== 'cancelled' && !missing?.has(task.id));
   if (!visibleTasks.length && !deleteTarget) return <EmptyState icon={ArrowDownToLine} title="Take your videos with you" action={<button className="button secondary" onClick={onSearch}><Search size={18} />Find a video</button>}>Download a video or its audio to watch and listen offline. Your downloads will appear here.</EmptyState>;
   return <><div className="downloads-list">{visibleTasks.map(task => <article className="download-card" key={task.id}>
     <button className="download-thumbnail" onClick={() => task.status === 'completed' ? onPlay(task) : onDownload(task.video)} aria-label={`${task.status === 'completed' ? 'Play downloaded' : 'Download options for'} ${task.video.title}`}><Thumbnail item={task.video} /></button>

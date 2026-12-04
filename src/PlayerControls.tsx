@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { ArrowLeft, Captions, Check, ChevronRight, Gauge, Headphones, Maximize, Minimize, Music2, Pause, PictureInPicture2, Play, RectangleHorizontal, Settings, SkipBack, SkipForward, SlidersHorizontal, Video, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Captions, Check, ChevronRight, Gauge, Headphones, Maximize, Minimize, Music2, Pause, PictureInPicture2, Play, RectangleHorizontal, Repeat1, Settings, SkipBack, SkipForward, SlidersHorizontal, Video, Volume2, VolumeX } from 'lucide-react';
 import { time } from './format';
 import { chapterAt, SeekTimeline } from './SeekTimeline';
 import { SubtitleOptions } from './SubtitleOptions';
@@ -8,6 +8,7 @@ import { IconButton } from './ui';
 import type { PlaybackMode, PlayerAction, PlayerState, ReplayHeatmapInterval } from './types';
 
 interface SettingsProps { player: PlayerState; audio: boolean; visible?: boolean; onAction: (action: PlayerAction, value?: number) => void; onMode: (mode: PlaybackMode) => void; onMenuChange?: (open: boolean) => void }
+const menuItemSelector = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]';
 export function PlayerSettings({ player, audio, visible = true, onAction, onMode, onMenuChange }: SettingsProps) {
   const [menu, setMenu] = useState<'root' | 'speed' | 'quality' | 'mode' | 'subtitles' | null>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -18,19 +19,21 @@ export function PlayerSettings({ player, audio, visible = true, onAction, onMode
   useEffect(() => { onMenuChange?.(!!menu); }, [menu, onMenuChange]);
   useEffect(() => {
     if (!menu) return;
-    container.current?.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]')?.focus();
+    container.current?.querySelector<HTMLButtonElement>(menuItemSelector)?.focus();
     function dismiss(event: PointerEvent) { if (!container.current?.contains(event.target as Node)) setMenu(null); }
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [menu]);
   function close() { setMenu(null); trigger.current?.focus(); }
   function keys(event: KeyboardEvent<HTMLDivElement>) {
-    const entries = Array.from(container.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]') ?? []).filter(button => !button.disabled);
+    const entries = Array.from(container.current?.querySelectorAll<HTMLButtonElement>(menuItemSelector) ?? []).filter(button => !button.disabled);
     const index = entries.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); entries[(index + (event.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length]?.focus(); }
   }
-  const hasVideoSource = !audio && !!player.video && ['playing', 'paused', 'buffering', 'ended'].includes(player.status);
+  const hasSource = !!player.video && ['playing', 'paused', 'buffering', 'ended'].includes(player.status);
+  const hasVideoSource = !audio && hasSource;
+  const looping = player.loopCurrent === true;
   const quality = hasVideoSource && player.quality > 0 ? `${player.quality}p` : undefined;
   return <div ref={container} className={`player-settings ${audio ? 'settings-over-art' : ''}`} onKeyDown={keys}>
     <button ref={trigger} className={`icon-button${quality ? ' with-quality' : ''}`} title="Playback settings" aria-label="Playback settings"
@@ -45,6 +48,11 @@ export function PlayerSettings({ player, audio, visible = true, onAction, onMode
         <button role="menuitem" onClick={() => setMenu('speed')}><Gauge size={21} /><span>Playback speed</span><small>{player.speed === 1 ? 'Normal' : `${player.speed}×`}</small><ChevronRight size={18} /></button>
         <button role="menuitem" disabled={audio || !player.qualities.length} onClick={() => setMenu('quality')}><SlidersHorizontal size={21} /><span>Quality</span><small>{audio ? 'Audio only' : `${player.quality}p`}</small><ChevronRight size={18} /></button>
         {!audio && <button role="menuitem" disabled={!hasVideoSource} onClick={() => setMenu('subtitles')}><Captions size={21} /><span>Subtitles</span><small>{player.subtitleTrackId ? 'On' : 'Off'}</small><ChevronRight size={18} /></button>}
+        <button type="button" role="menuitemcheckbox" aria-label="Loop current item" aria-checked={looping}
+          disabled={!hasSource || player.duration <= 0} onClick={() => onAction('toggle-loop')}>
+          <Repeat1 size={21} aria-hidden="true" /><span>Loop</span><small>{looping ? 'On' : 'Off'}</small>
+          <span className="menu-check" aria-hidden="true">{looping && <Check size={18} />}</span>
+        </button>
       </>}
       {menu === 'mode' && (['video', 'audio'] as const).map(mode => <button role="menuitemradio" aria-checked={(audio ? 'audio' : 'video') === mode} key={mode} onClick={() => { onMode(mode); close(); }}><span className="menu-check">{(audio ? 'audio' : 'video') === mode && <Check size={17} />}</span>{mode === 'video' ? <Video size={18} /> : <Music2 size={18} />}<span>{mode === 'video' ? 'Video' : 'Audio only'}</span></button>)}
       {menu === 'speed' && [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3].map(speed => <button role="menuitemradio" aria-checked={player.speed === speed} key={speed} onClick={() => { onAction('speed', speed); close(); }}><span className="menu-check">{player.speed === speed && <Check size={17} />}</span><span>{speed === 1 ? 'Normal' : `${speed}×`}</span></button>)}

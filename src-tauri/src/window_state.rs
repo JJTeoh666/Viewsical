@@ -4,7 +4,7 @@
 //! states; none should replace the normal-window preference.
 use crate::{AppState, ShutdownSignals};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[derive(Default)]
 pub struct MainWindowState {
@@ -49,8 +49,40 @@ pub fn restore(app: &AppHandle) -> tauri::Result<()> {
     }
     app.state::<MainWindowState>().accept(maximized);
     main.show()?;
+    refresh_visibility(app);
     let _ = main.set_focus();
     Ok(())
+}
+
+pub fn refresh_visibility(app: &AppHandle) {
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    if let (Ok(visible), Ok(minimized)) = (main.is_visible(), main.is_minimized()) {
+        let visible = visible && !minimized;
+        if app.state::<AppState>().player.set_window_visible(app, visible) {
+            set_webview_visible(&main, visible);
+        }
+    }
+}
+
+pub fn set_webview_visible(window: &WebviewWindow, visible: bool) {
+    #[cfg(windows)]
+    {
+        // Hiding the parent HWND does not tell Chromium to stop compositing.
+        // Keep script running so queue transitions and download events work.
+        let label = window.label().to_string();
+        let result = window.with_webview(move |webview| {
+            if let Err(error) = unsafe { webview.controller().SetIsVisible(visible) } {
+                tracing::warn!(%label, %error, visible, "Could not change WebView2 visibility");
+            }
+        });
+        if let Err(error) = result {
+            tracing::warn!(label = window.label(), %error, visible, "Could not reach WebView2 controller");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, visible);
 }
 
 pub fn remember(app: &AppHandle) {

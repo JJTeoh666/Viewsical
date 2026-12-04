@@ -28,12 +28,12 @@ function CopyNotice([string]$Source,[string]$Name) {
     $expected = (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($Force -or !(Matches $destination $expected)) { Copy-Item -LiteralPath $Source -Destination $destination -Force }
 }
-function FetchNotice([string]$Url,[string]$Name) {
+function FetchNotice([string]$Url,[string]$Name,[string]$Version = '') {
     # Pinned upstream URLs, rather than moving branches, supply every notice.
-    $source = Fetch $Url "license-$Name"
+    $source = Fetch $Url "license-$Version$Name"
     CopyNotice $source $Name
 }
-$ytVersion = '2026.10.26'
+$ytVersion = '2026.11.23'
 $pythonVersion = '3.13.17'
 $pythonFile = "python-$pythonVersion-embed-amd64.zip"
 $pythonUrl = "https://www.python.org/ftp/python/$pythonVersion/$pythonFile"
@@ -146,8 +146,8 @@ foreach ($binary in @('ffmpeg.exe','ffprobe.exe')) {
 }
 
 # Preserve upstream notices for the pinned library and EJS package.
-FetchNotice "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytVersion/LICENSE" 'yt-dlp-LICENSE.txt'
-FetchNotice "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytVersion/THIRD_PARTY_LICENSES.txt" 'yt-dlp-THIRD_PARTY_LICENSES.txt'
+FetchNotice "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytVersion/LICENSE" 'yt-dlp-LICENSE.txt' "$ytVersion-"
+FetchNotice "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytVersion/THIRD_PARTY_LICENSES.txt" 'yt-dlp-THIRD_PARTY_LICENSES.txt' "$ytVersion-"
 FetchNotice 'https://raw.githubusercontent.com/yt-dlp/ejs/0.8.0/LICENSE' 'yt-dlp-ejs-LICENSE.txt'
 FetchNotice "https://raw.githubusercontent.com/denoland/deno/v$denoVersion/LICENSE.md" 'Deno-LICENSE.txt'
 FetchNotice 'https://raw.githubusercontent.com/mpv-player/mpv/bcde6b93cc/Copyright' 'mpv-Copyright.txt'
@@ -162,13 +162,13 @@ $sources = @'
 Viewsical redistributes these Windows x64 builds unchanged. Upstream license texts
 are alongside this file. Python wheel notices are in python/packages/*.dist-info.
 
-## yt-dlp 2026.10.26 and yt-dlp-ejs 0.8.0
+## yt-dlp 2026.11.23 and yt-dlp-ejs 0.8.0
 
-- Python wheel: https://pypi.org/project/yt-dlp/2026.10.26/
-- Corresponding source: https://github.com/yt-dlp/yt-dlp/tree/2026.10.26
-- Source archive: https://github.com/yt-dlp/yt-dlp/archive/refs/tags/2026.10.26.tar.gz
-- Bundled dependency notices: https://github.com/yt-dlp/yt-dlp/blob/2026.10.26/THIRD_PARTY_LICENSES.txt
-- Pinned EJS declaration: https://github.com/yt-dlp/yt-dlp/blob/2026.10.26/pyproject.toml
+- Python wheel: https://pypi.org/project/yt-dlp/2026.11.23/
+- Corresponding source: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23
+- Source archive: https://github.com/yt-dlp/yt-dlp/archive/refs/tags/2026.11.23.tar.gz
+- Bundled dependency notices: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/THIRD_PARTY_LICENSES.txt
+- Pinned EJS declaration: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/pyproject.toml
 - EJS source: https://github.com/yt-dlp/ejs/tree/0.8.0
 - EJS source archive: https://github.com/yt-dlp/ejs/archive/refs/tags/0.8.0.tar.gz
 - EJS is Unlicense; bundled Meriyah ISC and Astring MIT notices are in yt-dlp-THIRD_PARTY_LICENSES.txt.

@@ -24,7 +24,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{oneshot, Mutex as AsyncMutex},
+    sync::{oneshot, Mutex as AsyncMutex, Notify},
 };
 mod subtitles;
 
@@ -67,6 +67,7 @@ pub enum OverlayAction {
     AdjustVolume,
     Mute,
     Speed,
+    ToggleLoop,
     Quality,
     Mode,
     Next,
@@ -88,6 +89,7 @@ impl OverlayAction {
             Self::AdjustVolume => "adjust-volume",
             Self::Mute => "mute",
             Self::Speed => "speed",
+            Self::ToggleLoop => "toggle-loop",
             Self::Quality => "quality",
             Self::Mode => "mode",
             Self::Next => "next",
@@ -353,6 +355,8 @@ pub struct PlayerManager {
     store: Arc<Store>,
     state: Mutex<PlayerState>,
     display_awake: DisplayAwake,
+    window_visible: AtomicBool,
+    background_video_changed: Notify,
     ui: Mutex<PlayerUiContext>,
     writer: AsyncMutex<Option<Arc<AsyncMutex<PipeWriter>>>>,
     process: AsyncMutex<Option<Child>>,
@@ -411,6 +415,8 @@ impl PlayerManager {
             store,
             state: Mutex::new(state),
             display_awake: DisplayAwake::default(),
+            window_visible: AtomicBool::new(true),
+            background_video_changed: Notify::new(),
             ui: Mutex::new(PlayerUiContext::default()),
             writer: AsyncMutex::new(None),
             process: AsyncMutex::new(None),
@@ -453,12 +459,80 @@ impl PlayerManager {
     }
     fn publish(&self, app: &AppHandle) {
         self.update_display_awake();
-        let _ = app.emit_to("main", "player-state", self.snapshot());
+        let state = self.snapshot();
+        let _ = app.emit_to("main", "player-state", &state);
         self.publish_presentation(app);
+        self.update_video_surface(app, state.load_id);
+        if !self.window_visible.load(Ordering::SeqCst)
+            && state.playback_mode == "video"
+            && state.status == "playing"
+        {
+            self.background_video_changed.notify_one();
+        }
+    }
+    fn update_video_surface(&self, app: &AppHandle, load_id: u64) {
         let visible = self.video_visible();
         let canvas = video_surface::is_canvas(app);
-        video_surface::source_changed(app, self.snapshot().load_id, visible);
+        video_surface::source_changed(app, load_id, visible);
         crate::overlay::set_video_visible(app, visible && !canvas);
+    }
+    pub fn set_window_visible(&self, app: &AppHandle, visible: bool) -> bool {
+        if self.window_visible.swap(visible, Ordering::SeqCst) == visible {
+            return false;
+        }
+        self.publish(app);
+        self.background_video_changed.notify_one();
+        true
+    }
+
+    pub fn start_background_video_monitor(self: &Arc<Self>) {
+        let player = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut disabled = None;
+            loop {
+                player.background_video_changed.notified().await;
+                if player.closing.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _source = player.switching.lock().await;
+                let source = (player.engine_epoch.load(Ordering::SeqCst), player.token());
+                // Each loadfile sets its own video track selection.
+                if disabled.is_some_and(|previous| previous != source) {
+                    disabled = None;
+                }
+                let state = player.snapshot();
+                if state.load_id != source.1.load || state.playback_mode != "video" {
+                    continue;
+                }
+                if player.window_visible.load(Ordering::SeqCst) {
+                    if disabled.is_some() {
+                        match player.send(json!(["set_property", "vid", "auto"])).await {
+                            Ok(_) => {
+                                disabled = None;
+                                tracing::info!(load_id = state.load_id, "Restored video decoding");
+                            }
+                            Err(error) => tracing::warn!(code=%error.code, "Could not restore video decoding"),
+                        }
+                    }
+                } else if disabled.is_none() && state.status == "playing" {
+                    // A playing state requires working audio. Leave live/non-seekable
+                    // streams alone because they cannot reliably rejoin the audio clock.
+                    let seekable = player.send(json!(["get_property", "seekable"])).await;
+                    if seekable.is_ok_and(|value| value == true)
+                        && !player.window_visible.load(Ordering::SeqCst)
+                        && player.token() == source.1
+                    {
+                        // Record intent before the command in case mpv applies it but
+                        // the acknowledgement times out.
+                        disabled = Some(source);
+                        match player.send(json!(["set_property", "vid", "no"])).await {
+                            Ok(_) => tracing::info!(load_id = state.load_id, "Suspended background video decoding"),
+                            Err(error) => tracing::warn!(code=%error.code, "Could not suspend background video decoding"),
+                        }
+                    }
+                }
+            }
+        });
     }
     fn update_display_awake(&self) {
         // Serialize with playback state changes so a late notification cannot
@@ -468,9 +542,13 @@ impl PlayerManager {
             &state,
             self.desired_pause.load(Ordering::SeqCst),
             self.closing.load(Ordering::SeqCst),
+            self.window_visible.load(Ordering::SeqCst),
         );
     }
     fn publish_progress(&self, app: &AppHandle) {
+        if !self.window_visible.load(Ordering::SeqCst) {
+            return;
+        }
         let state = self.snapshot();
         let _ = app.emit_to("main", "player-state", &state);
         if state.playback_mode == "video" && app.get_webview_window("player-overlay").is_some() {
@@ -504,6 +582,7 @@ impl PlayerManager {
     }
     fn video_visible(&self) -> bool {
         !self.closing.load(Ordering::SeqCst)
+            && self.window_visible.load(Ordering::SeqCst)
             && self.state.lock().is_ok_and(|state| {
                 state.video.is_some()
                     && state.playback_mode == "video"
@@ -648,6 +727,7 @@ impl PlayerManager {
                 s.playback_mode = mode.clone();
                 s.requested_quality = quality;
                 s.buffered_seconds = 0.;
+                s.loop_current = false;
             });
         }
         self.begin_recovery(&options, Some(item.clone()), quality);
@@ -1063,12 +1143,13 @@ impl PlayerManager {
         self: &Arc<Self>,
         app: &AppHandle,
         path: &str,
-        file_options: serde_json::Map<String, Value>,
+        mut file_options: serde_json::Map<String, Value>,
         options: &LoadOptions,
         external_audio: Option<String>,
         online_plan: Option<&PlaybackPlan>,
     ) -> AppResult<()> {
         self.check_load(app, options)?;
+        file_options.insert("loop-file".into(), json!(loop_file_option(self.snapshot().loop_current)));
         self.cancel_background(app);
         let token = {
             let mut events = self.media_events.lock().map_err(AppError::io)?;
@@ -1206,6 +1287,7 @@ impl PlayerManager {
                 s.error = None;
                 s.error_code = None;
                 s.requested_quality = options_quality(task.quality);
+                s.loop_current = false;
             });
         }
         let result = self
@@ -2461,7 +2543,7 @@ impl PlayerManager {
         } else {
             Some(self.control_updates.lock().await)
         };
-        let _source = if matches!(action, "volume" | "adjust-volume" | "mute" | "speed") {
+        let _source = if matches!(action, "volume" | "adjust-volume" | "mute" | "speed" | "toggle-loop") {
             Some(self.switching.lock().await)
         } else {
             None
@@ -2497,9 +2579,15 @@ impl PlayerManager {
                 if self.snapshot().status != "ended" {
                     return Ok(());
                 }
+                // Re-enabling video can clear mpv's eof-reached property while
+                // the same file is still open. The entry remains active until
+                // mpv sends end-file, so seek it in place whenever it is held.
+                let token = self.token();
                 if state.playback_mode == "video"
-                    && self.send(json!(["get_property", "eof-reached"])).await
-                        .is_ok_and(|value| value.as_bool() == Some(true))
+                    && self.loaded.load(Ordering::SeqCst)
+                    && self.entries.lock().is_ok_and(|entries| {
+                        entries.active.and_then(|id| entries.map.get(&id)) == Some(&token)
+                    })
                 {
                     self.cancel_background(app);
                     self.desired_pause.store(false, Ordering::SeqCst);
@@ -2588,6 +2676,24 @@ impl PlayerManager {
                 self.send(json!(["set_property", "speed", v])).await?;
                 self.change(app, |s| s.speed = v);
             }
+            "toggle-loop" => {
+                if state.video.is_none()
+                    || state.duration <= 0.
+                    || !matches!(state.status.as_str(), "playing" | "paused" | "buffering" | "ended")
+                {
+                    return Err(AppError::new("player_idle", "Open an audio or video item before looping it."));
+                }
+                let enabled = !state.loop_current;
+                if state.status != "ended" || state.playback_mode == "video" {
+                    self.send(json!(["set_property", "loop-file", loop_file_option(enabled)])).await?;
+                }
+                ensure_control_load(
+                    state.load_id,
+                    self.load.load(Ordering::SeqCst),
+                    self.closing.load(Ordering::SeqCst),
+                )?;
+                self.change(app, |s| s.loop_current = enabled);
+            }
             "quality" => {
                 let quality = value
                     .ok_or_else(|| AppError::new("invalid_quality", "Choose a video quality."))?
@@ -2625,6 +2731,7 @@ impl PlayerManager {
                 self.change(app, |s| {
                     s.status = "idle".into();
                     s.video = None;
+                    s.loop_current = false;
                     s.storyboard = None;
                     s.subtitle_track_id = None;
                     s.position = 0.;
@@ -2825,6 +2932,7 @@ impl PlayerManager {
         self.change(app, |s| {
             s.status = "idle".into();
             s.video = None;
+            s.loop_current = false;
             s.storyboard = None;
             s.subtitle_track_id = None;
             s.error = None;
@@ -2834,6 +2942,7 @@ impl PlayerManager {
     }
     pub fn begin_shutdown(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        self.background_video_changed.notify_one();
         self.update_display_awake();
         if let Ok(mut background) = self.background.lock() {
             if let Some(next) = &mut background.next {
@@ -2920,6 +3029,10 @@ fn startup_buffer_target() -> u8 {
         }
     }
     3
+}
+
+fn loop_file_option(enabled: bool) -> &'static str {
+    if enabled { "inf" } else { "no" }
 }
 
 fn source_options(

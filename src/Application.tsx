@@ -1,6 +1,6 @@
 import { version } from '../package.json';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AlertCircle, ArrowDownToLine, ArrowLeft, ChevronLeft, ChevronRight, Check, ExternalLink, History, Home, ListVideo, LoaderCircle, LogOut, Menu, Monitor, Play, RefreshCw, Search, Settings, ShieldCheck, SlidersHorizontal, Trash2, UserCircle, Users, Video, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { api, isDesktop } from './api';
@@ -14,6 +14,7 @@ import { LocalPlaylist, LocalPlaylists } from './LocalPlaylists';
 import type { BrowseEntry } from './browseCache';
 import { errorMessage } from './format';
 import { PlayerHost } from './PlayerHost';
+import { SearchBox } from './SearchBox';
 import { usePlayerShortcuts } from './usePlayerInteractions';
 import { WindowControls } from './WindowControls';
 import './desktop-chrome.css';
@@ -55,6 +56,7 @@ export default function Application() {
   const [sidebar, setSidebar] = useState(true);
   const [theaterNavigation, setTheaterNavigation] = useState(false);
   const [searchInput, setSearchInput] = useState('');
+  const [searchPopupVisible, setSearchPopupVisible] = useState(false);
   const [queue, setQueue] = useState<QueueState>(emptyQueue);
   const [recommendations, setRecommendations] = useState<RecommendationSource>();
   const [downloadItem, setDownloadItem] = useState<MediaItem | null>(null);
@@ -113,7 +115,10 @@ export default function Application() {
   }, []);
   const applyPlayer = useCallback((snapshot: PlayerState) => setPlayer({ ...defaultPlayer, ...snapshot }), []);
   const changeQueue = useCallback((update: QueueState | ((current: QueueState) => QueueState)) => { const next = typeof update === 'function' ? update(queueRef.current) : update; queueRef.current = next; setQueue(next); }, []);
-  const updateDownload = useCallback((task: DownloadTask) => setDownloads(current => [task, ...current.filter(value => value.id !== task.id)].sort((a, b) => b.createdAt - a.createdAt)), []);
+  const updateDownload = useCallback((task: DownloadTask) => setDownloads(current => {
+    const others = current.filter(value => value.id !== task.id);
+    return task.status === 'cancelled' ? others : [task, ...others].sort((a, b) => b.createdAt - a.createdAt);
+  }), []);
   const removeDownload = useCallback((id: string) => setDownloads(current => current.filter(task => task.id !== id)), []);
   const refreshBootstrap = useCallback(async () => {
     const startingSession = sessionRef.current;
@@ -202,7 +207,7 @@ export default function Application() {
     localPlayback.current = false; pendingAdvance.current = null;
     const generation = sessionRef.current.generation, request = ++playbackRequest.current;
     const mode = startingPlaybackMode(playbackMode);
-    setPlayer(current => ({ ...current, video: item, subtitleTrackId: null, status: 'resolving', error: null, position: 0, qualities: [], quality: settings.defaultQuality, playbackMode: mode }));
+    setPlayer(current => ({ ...current, video: item, subtitleTrackId: null, loopCurrent: false, status: 'resolving', error: null, position: 0, qualities: [], quality: settings.defaultQuality, playbackMode: mode }));
     // In remember mode, only a deliberate choice overrides the native preference.
     void api.playVideo(item, settings.defaultQuality, settings.rememberPlaybackMode ? playbackMode : mode).catch(error => {
       if (request !== playbackRequest.current || generation !== sessionRef.current.generation || error?.code === 'cancelled') return;
@@ -245,7 +250,12 @@ export default function Application() {
       moveQueue(1);
     }
   }, [player.status, player.loadId, moveQueue]);
-  const action = useCallback((name: PlayerAction, value?: number) => { const request = name === 'adjust-volume' ? api.overlayAction(playerRef.current.loadId, name, value) : api.playerAction(name, value); void request.catch(error => { if (error?.code !== 'cancelled') showError(error); }); }, [showError]);
+  const action = useCallback((name: PlayerAction, value?: number) => {
+    const request = name === 'adjust-volume' || name === 'toggle-loop'
+      ? api.overlayAction(playerRef.current.loadId, name, value)
+      : api.playerAction(name, value);
+    void request.catch(error => { if (error?.code !== 'cancelled') showError(error); });
+  }, [showError]);
   const seekFromTimestamp = useCallback((seconds: number) => {
     const loadId = player.loadId;
     void api.overlayAction(loadId, 'seek', seconds).then(() => {
@@ -335,7 +345,17 @@ export default function Application() {
     else if (item.kind === 'channel') navigate({ kind: 'channel', query: item.id.startsWith('UC') ? item.id : item.url || item.id, title: item.title, channelThumbnail: item.thumbnail });
     else play(item);
   }
-  function submitSearch(event: FormEvent) { event.preventDefault(); const query = searchInput.trim(); if (!query) { searchRef.current?.focus(); return; } if (!isDesktop) { showError(new Error('Search is available in the Viewsical desktop app.')); return; } try { const url = new URL(query); if (/^(www\.|m\.|music\.)?youtube\.com$|^youtu\.be$/.test(url.hostname) && url.searchParams.get('list')) { navigate({ kind: 'playlist', query }); return; } } catch { /* Free text is a regular search. */ } navigate({ kind: 'search', query }); }
+  function submitSearch(query: string) {
+    if (!isDesktop) { showError(new Error('Search is available in the Viewsical desktop app.')); return; }
+    try {
+      const url = new URL(query);
+      if (/^(www\.|m\.|music\.)?youtube\.com$|^youtu\.be$/.test(url.hostname) && url.searchParams.get('list')) {
+        navigate({ kind: 'playlist', query });
+        return;
+      }
+    } catch { /* Free text is a regular search. */ }
+    navigate({ kind: 'search', query });
+  }
   function refreshPage() { if (activeKey && activeKind && canBrowse) void cache.refresh(activeKey, activeKind, page.query ?? '').catch(() => {}); }
   function refreshSubscriptionLibrary() {
     if (session.generation !== sessionRef.current.generation) return;
@@ -368,7 +388,7 @@ export default function Application() {
   function playDownloaded(task: DownloadTask) {
     setRecommendations(undefined); navigate({ kind: 'watch' }); localPlayback.current = true; changeQueue(emptyQueue());
     const request = ++playbackRequest.current;
-    setPlayer(current => ({ ...current, video: task.video, subtitleTrackId: null, status: 'resolving', error: null, position: 0, playbackMode: task.mode === 'audio' ? 'audio' : startingPlaybackMode() }));
+    setPlayer(current => ({ ...current, video: task.video, subtitleTrackId: null, loopCurrent: false, status: 'resolving', error: null, position: 0, playbackMode: task.mode === 'audio' ? 'audio' : startingPlaybackMode() }));
     void api.playLocal(task.id).catch(error => {
       if (request !== playbackRequest.current || error?.code === 'cancelled') return;
       showError(error);
@@ -413,7 +433,7 @@ export default function Application() {
   return <div className={`app ${navigationOpen ? '' : 'navigation-collapsed'} ${fullscreen ? 'player-fullscreen' : ''} ${theaterWatch ? 'theater-mode' : ''} ${player.video && mini ? docked ? 'has-bottom-player' : 'has-mini-player' : ''}`}>
     <a className="skip-link" href="#main-content">Skip to content</a>
     <header className="topbar" data-tauri-drag-region><div className="topbar-brand" data-tauri-drag-region><IconButton label={navigationOpen ? 'Collapse navigation' : 'Expand navigation'} aria-expanded={navigationOpen} aria-controls={theaterWatch ? 'main-navigation watch-navigation' : 'main-navigation'} onClick={() => theaterWatch ? setTheaterNavigation(value => !value) : setSidebar(value => !value)}><Menu size={23} /></IconButton><button className="logo-button" onClick={() => navigate({ kind: 'home' })}><Logo /></button><IconButton label="Go back" disabled={navTrail.current.index === 0} onClick={() => moveNavigation(-1)}><ChevronLeft size={23} /></IconButton><IconButton label="Go forward" disabled={navTrail.current.index >= navTrail.current.pages.length - 1} onClick={() => moveNavigation(1)}><ChevronRight size={23} /></IconButton></div>
-      <div className="header-center"><form className="search-form" onSubmit={submitSearch}><div className="search-input-wrap"><label className="sr-only" htmlFor="search">Search YouTube or paste a video link</label><input ref={searchRef} id="search" value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="Search or paste a YouTube link" autoComplete="off" spellCheck="false" />{searchInput && <IconButton label="Clear search" className="clear-search" onClick={() => { setSearchInput(''); searchRef.current?.focus(); }}><X size={19} /></IconButton>}</div><button type="submit" className="search-submit" aria-label="Search" title="Search"><Search size={22} aria-hidden="true" /></button></form></div>
+      <SearchBox inputRef={searchRef} value={searchInput} onChange={setSearchInput} enabled={isDesktop && ready} generation={session.generation} onSearch={submitSearch} onPopupChange={setSearchPopupVisible} />
       <div className="header-actions" data-tauri-drag-region><div className="header-drag-gap" data-tauri-drag-region />{!isDesktop && <span className="preview-label"><Monitor size={15} /> Preview</span>}{player.video && page.kind !== 'watch' && <IconButton label="Return to player" onClick={() => navigate({ kind: 'watch' })}><Video size={22} /></IconButton>}
         {checkingAccount ? <span className="account-avatar connected-avatar" role="status" title="Checking YouTube sign-in"><LoaderCircle size={21} className="spin" aria-hidden="true" /><span className="sr-only">Checking YouTube sign-in</span></span> : <button ref={accountButton} className={connected ? 'account-avatar connected-avatar' : 'sign-in-button'} aria-label={connected ? 'Connected account' : 'Account sign-in'} title={connected ? 'Signed in to YouTube' : 'Sign in'} aria-haspopup="menu" aria-expanded={accountMenu} onClick={() => setAccountMenu(value => !value)}>{connected ? <Check size={22} strokeWidth={2.7} /> : <><UserCircle size={21} /><span>Sign in</span></>}</button>}
         {accountMenu && <><button className="menu-dismiss" tabIndex={-1} aria-label="Close account menu" onClick={() => setAccountMenu(false)} /><div ref={accountMenuRef} className="account-menu" role="menu" onKeyDown={accountKeys}><div className="account-menu-heading">{connected ? <ShieldCheck size={30} /> : <UserCircle size={30} />}<div><strong>{connected ? session.label || 'YouTube account' : 'Your YouTube account'}</strong><span>{connected ? 'Connected to Viewsical' : 'Browse your subscriptions and playlists'}</span></div></div><button role="menuitem" onClick={() => void openSignIn()}><UserCircle size={19} />{connected ? 'Manage sign-in' : 'Sign in to YouTube'}</button><button role="menuitem" onClick={() => navigate({ kind: 'settings' })}><Settings size={19} />Settings</button>{connected && <button role="menuitem" onClick={() => void signOut()}><LogOut size={19} />Sign out</button>}</div></>}
@@ -432,7 +452,7 @@ export default function Application() {
       {bootError && <div className="banner error-banner" role="alert"><AlertCircle size={20} /><div><strong>Viewsical couldn’t finish starting</strong><p>{bootError}</p></div><button className="button secondary small" onClick={() => void refreshBootstrap()}>Retry</button></div>}
       {missingTools.length > 0 && page.kind !== 'settings' && <div className="banner"><SlidersHorizontal size={20} /><div><strong>Media tools need setup</strong><p>Some playback or download tools are missing.</p></div><button className="button secondary small" onClick={() => navigate({ kind: 'settings' })}>View settings</button></div>}
       <div className={page.kind === 'watch' ? 'watch-layout' : 'page-layout'}><div className={page.kind === 'watch' ? 'watch-main' : 'route-body'}>
-        <PlayerHost key="persistent-player" player={player} mini={mini} docked={mini && docked} onDock={() => setDocked(true)} onUndock={() => setDocked(false)} fullscreen={fullscreen} theater={theater} blocked={blocked} hasPrevious={hasPrevious} hasNext={hasNext} focusSignal={focusSignal} onAction={action} onMode={changeMode} onPrevious={() => moveQueue(-1)} onNext={() => moveQueue(1)} onFullscreen={toggleFullscreen} onTheater={toggleTheater} onMinimize={minimizePlayer} onExpand={() => navigate({ kind: 'watch' })} onClose={closePlayer} onRetry={() => { if (player.video) requestPlayback(player.video); }} />
+        <PlayerHost key="persistent-player" player={player} mini={mini} docked={mini && docked} onDock={() => setDocked(true)} onUndock={() => setDocked(false)} fullscreen={fullscreen} theater={theater} blocked={blocked} searchPopupVisible={searchPopupVisible} hasPrevious={hasPrevious} hasNext={hasNext} focusSignal={focusSignal} onAction={action} onMode={changeMode} onPrevious={() => moveQueue(-1)} onNext={() => moveQueue(1)} onFullscreen={toggleFullscreen} onTheater={toggleTheater} onMinimize={minimizePlayer} onExpand={() => navigate({ kind: 'watch' })} onClose={closePlayer} onRetry={() => { if (player.video) requestPlayback(player.video); }} />
         {page.kind === 'watch' ? player.video ? <>
           <WatchInfo key={`${player.video.id}:${session.generation}:${session.status}`} video={player.video} session={session}
             position={player.position} resolving={player.status === 'resolving'} duration={timestampDuration} onSeek={seekFromTimestamp}

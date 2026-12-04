@@ -6,6 +6,13 @@ import type { AppSettings, Bootstrap, BrowseKind, BrowsePage, CommentPage, Comme
 
 export const isDesktop = '__TAURI_INTERNALS__' in window;
 
+export type SearchSuggestion = {
+  query: string;
+  title: string | null;
+  subtitle: string | null;
+  thumbnail: string | null;
+};
+
 type QueuePrefetch = {
   queueId: string;
   selectedEntryId: string;
@@ -33,6 +40,7 @@ export const api = {
   saveYouTubePlaylistVideo: (videoId: string, generation: number, playlistId: string) =>
     call<void>('youtube_playlist_save', { videoId, generation, playlistId }),
   browse: (kind: BrowseKind, query: string, cursor: string | null, requestId: string) => call<BrowsePage>('browse', { kind, query, cursor, requestId }),
+  searchSuggestions: (query: string) => call<SearchSuggestion[]>('search_suggestions', { query }),
   cancelBrowse: (requestId: string) => call<void>('cancel_browse', { requestId }),
   openSignIn: () => call<void>('open_sign_in'),
   completeSignIn: () => call<SessionSnapshot>('complete_sign_in'),

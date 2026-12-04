@@ -1,11 +1,11 @@
 [
   {
-    "source": "https://files.pythonhosted.org/packages/7f/3d/16ea7d5638cf585991f2c5705e8083688dde633d32d0871f2404e0f4d827/yt_dlp-2026.10.26-py3-none-any.whl",
+    "source": "https://files.pythonhosted.org/packages/30/1e/f4bf64ca733135e609696c6df77a6c22c6d4909b6e293e4563ae51ea335c/yt_dlp-2026.11.23-py3-none-any.whl",
     "file": "python/packages/yt_dlp/__init__.py",
     "name": "yt-dlp",
     "sha256": "17a973557d2add12472b1b2b045d9d29db8ead6b16908c3f2888df04515790df",
-    "version": "2026.10.26",
-    "archiveSha256": "a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae"
+    "version": "2026.11.23",
+    "archiveSha256": "e9188e0c559905f7ee05acc1ba0b6fb3f310e7565bf6dea5f62b5300e0775e35"
   },
   {
     "source": "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip",

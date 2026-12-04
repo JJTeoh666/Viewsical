@@ -214,6 +214,10 @@ pub fn run() {
             }
             // A killed/rebooted helper cannot still own an active task.
             for mut task in store.downloads()? {
+                if task.status == "cancelled" {
+                    store.remove_download(&task.id)?;
+                    continue;
+                }
                 if ["queued","resolving","downloading","merging","validating"].contains(&task.status.as_str()) {
                     task.status="paused".into();task.speed=None;task.eta=None;store.save_download(&task)?;
                 }
@@ -224,6 +228,7 @@ pub fn run() {
             store.set_account_partition(matches!(sessions.snapshot().status.as_str(),"connected"|"restoring"));
             let gateway=Arc::new(YoutubeGateway::new(tools.clone(),sessions.clone()));
             let player=Arc::new(PlayerManager::new(tools.clone(),store.clone()));
+            player.start_background_video_monitor();
             let downloads=Arc::new(DownloadManager::new(tools.clone(),store.clone()));
             let generation=Arc::new(AtomicU64::new(sessions.snapshot().generation));
             app.manage(AppState{store,sessions,gateway,player,downloads,cache,tools,paths});
@@ -266,7 +271,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![bootstrap,save_settings,clear_history,
             session::open_sign_in,session::complete_sign_in,session::sign_out,session::session_state,
-            youtube::browse,youtube::cancel_browse,youtube::watch::watch_details,youtube::watch::rate_video,
+            youtube::browse,youtube::cancel_browse,youtube::suggestions::search_suggestions,youtube::watch::watch_details,youtube::watch::rate_video,
             youtube::account::channel_subscription,youtube::account::set_channel_subscription,
             youtube::local_playlists::local_playlists,youtube::local_playlists::local_playlist,
             youtube::local_playlists::import_local_playlist,youtube::local_playlists::remove_local_playlist,
@@ -283,6 +288,9 @@ pub fn run() {
         if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
             if label == "main" {
                 overlay::main_window_event(handle, event);
+                if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+                    window_state::refresh_visibility(handle);
+                }
             } else if label == overlay::LABEL {
                 overlay::overlay_window_event(handle, event);
             }

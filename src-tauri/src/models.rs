@@ -171,6 +171,8 @@ pub struct PlayerState {
     pub volume: f64,
     pub muted: bool,
     pub speed: f64,
+    #[serde(default)]
+    pub loop_current: bool,
     pub quality: u32,
     pub qualities: Vec<u32>,
     pub error: Option<String>,
@@ -195,6 +197,7 @@ impl Default for PlayerState {
             volume: 80.,
             muted: false,
             speed: 1.,
+            loop_current: false,
             quality: 1080,
             qualities: vec![],
             error: None,
